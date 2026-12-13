@@ -1,4 +1,4 @@
-﻿import json,os,tempfile,time,unittest,urllib.error
+﻿import json,os,ssl,tempfile,time,unittest,urllib.error
 from pathlib import Path
 from unittest.mock import patch
 from palmodels.multiplayer import Registry,ProtocolError
@@ -70,4 +70,55 @@ class LifecycleTests(unittest.TestCase):
   self.connected();result=json.dumps(diagnostics(self.root));self.assertNotIn(A,result);self.assertNotIn(U,result);self.assertNotIn('endpoint',result)
  def test_duplicate_host_identity_rejected(self):
   with self.assertRaises(ProtocolError):Registry({A:1,B:2},SESSION,identities={1:U,2:U})
+ def during_request(self,action):
+  original=self.client.request
+  def request(*args):
+   result=original(*args);action();return result
+  self.client.request=request
+ def test_configuration_change_during_request_clears(self):
+  self.connected();self.during_request(lambda:self.write('network.json',json.dumps({**self.config,'session':'e'*32})))
+  with self.assertRaises(ProtocolError):self.client.tick()
+  self.assertFalse((self.root/'network-lease.txt').exists())
+ def test_configuration_removed_during_request_clears(self):
+  self.connected();self.during_request(lambda:(self.root/'network.json').unlink())
+  with self.assertRaises(ProtocolError):self.client.tick()
+  self.assertFalse((self.root/'players/202.txt').exists())
+ def test_heartbeat_expiring_during_request_clears(self):
+  self.connected();self.during_request(lambda:os.utime(self.root/'local-player.txt',(0,0)))
+  with self.assertRaises(ProtocolError):self.client.tick()
+  self.assertFalse((self.root/'network-lease.txt').exists())
+ def test_roster_expiring_during_request_clears(self):
+  self.connected();self.during_request(lambda:os.utime(self.root/'network-roster.tsv',(0,0)))
+  with self.assertRaises(ProtocolError):self.client.tick()
+  self.assertFalse((self.root/'network-lease.txt').exists())
+ def test_roster_changing_during_request_clears(self):
+  self.connected();self.during_request(lambda:self.roster(303))
+  with self.assertRaises(ProtocolError):self.client.tick()
+  self.assertFalse((self.root/'network-lease.txt').exists())
+ def test_certificate_failure_has_no_transport_grace(self):
+  self.connected();self.fail(urllib.error.URLError(ssl.SSLCertVerificationError(1,'fixture certificate rejected')))
+  with self.assertRaises(urllib.error.URLError):self.client.tick()
+  self.assertFalse((self.root/'network-lease.txt').exists())
+ def test_unacknowledged_selection_rejected(self):
+  self.registry.select(1,{'protocol':1,'session':SESSION,'avatar':HB,'revision':1})
+  self.client.request=lambda *args:self.registry.snapshot(1)
+  with self.assertRaisesRegex(ProtocolError,'acknowledge'):self.client.tick()
+  self.assertFalse((self.root/'network-lease.txt').exists())
+ def test_disabling_network_updates_diagnostics(self):
+  self.connected();(self.root/'network.json').unlink();self.client.tick()
+  self.assertEqual(diagnostics(self.root)['state'],'disabled');self.assertFalse((self.root/'network-lease.txt').exists())
+ def test_transport_failure_after_configuration_change_has_no_grace(self):
+  self.connected()
+  def request(*args):
+   self.write('network.json',json.dumps({**self.config,'session':'e'*32}));raise urllib.error.URLError('offline')
+  self.client.request=request
+  with self.assertRaises(urllib.error.URLError):self.client.tick()
+  self.assertFalse((self.root/'network-lease.txt').exists())
+ def test_transport_failure_after_heartbeat_expiry_has_no_grace(self):
+  self.connected()
+  def request(*args):
+   os.utime(self.root/'local-player.txt',(0,0));raise urllib.error.URLError('offline')
+  self.client.request=request
+  with self.assertRaises(urllib.error.URLError):self.client.tick()
+  self.assertFalse((self.root/'network-lease.txt').exists())
 if __name__=='__main__':unittest.main()

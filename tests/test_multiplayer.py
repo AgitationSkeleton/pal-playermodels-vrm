@@ -1,5 +1,5 @@
 from palmodels.openssl import executable
-import json,ssl,subprocess,tempfile,threading,unittest,urllib.error
+import json,socket,ssl,subprocess,tempfile,threading,unittest,urllib.error
 from pathlib import Path
 from palmodels.multiplayer import Registry,ProtocolError,create_server
 from palmodels.network_client import Client
@@ -58,7 +58,12 @@ class TlsIntegrationTests(unittest.TestCase):
      clients.append(Client(folder))
     def poll(client):
      (client.root/'local-player.txt').touch();client.tick()
-    first,second=clients;poll(first);poll(second);poll(first)
+    first,second=clients
+    # An accepted TCP client that never starts TLS must not stall healthy clients.
+    idle=socket.create_connection(('127.0.0.1',server.server_port),timeout=2)
+    try:poll(first)
+    finally:idle.close()
+    poll(second);poll(first)
     self.assertEqual((first.root/'players/2.txt').read_text().strip(),HB);self.assertEqual((second.root/'players/1.txt').read_text().strip(),HA)
     (second.root/'local.txt').write_text('');poll(second);poll(first);self.assertFalse((first.root/'players/2.txt').exists())
     (second.root/'local.txt').write_text('3'*64);poll(second);poll(first);self.assertTrue(json.loads((first.root/'network-status.json').read_text())['missingModels']);self.assertFalse((first.root/'players/2.txt').exists())
@@ -78,5 +83,11 @@ class TlsIntegrationTests(unittest.TestCase):
     config=json.loads((first.root/'network.json').read_text());config['token']='invalid';(first.root/'network.json').write_text(json.dumps(config))
     with self.assertRaises(urllib.error.HTTPError) as raised:poll(first)
     raised.exception.close()
+    # TLS peer identity must be verified, and a rejected handshake must not stop the relay.
+    config['endpoint']=config['endpoint'].replace('localhost','127.0.0.1');config['token']=A
+    (first.root/'network.json').write_text(json.dumps(config))
+    with self.assertRaises(urllib.error.URLError)as certificate_error:poll(first)
+    self.assertIsInstance(certificate_error.exception.reason,ssl.SSLCertVerificationError)
+    self.assertFalse((first.root/'network-lease.txt').exists());poll(second)
    finally:server.shutdown();server.server_close();thread.join()
 if __name__=='__main__':unittest.main()

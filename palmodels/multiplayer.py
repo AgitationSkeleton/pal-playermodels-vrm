@@ -1,5 +1,5 @@
 """Authenticated shared-cache appearance registry; independent of gameplay replication."""
-import hashlib,hmac,json,re,secrets,threading,time
+import hashlib,hmac,json,re,secrets,ssl,threading,time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 PROTOCOL=1
@@ -88,15 +88,19 @@ def create_server(address,registry,tls_context=None):
         def __init__(self,*args):self.slots=threading.BoundedSemaphore(32);super().__init__(*args)
         def get_request(self):
             connection,address=super().get_request();connection.settimeout(5)
-            if tls_context is not None:
-                try:connection=tls_context.wrap_socket(connection,server_side=True)
-                except Exception:connection.close();raise
             return connection,address
         def process_request(self,request,address):
             if not self.slots.acquire(False):self.shutdown_request(request);return
             try:super().process_request(request,address)
             except Exception:self.slots.release();raise
         def process_request_thread(self,request,address):
-            try:super().process_request_thread(request,address)
+            try:
+                # Handshake inside the bounded worker so an idle connection cannot block accepts.
+                if tls_context is not None:
+                    request=tls_context.wrap_socket(request,server_side=True,do_handshake_on_connect=False)
+                    request.do_handshake()
+                super().process_request_thread(request,address)
+            except (OSError,ssl.SSLError):
+                self.shutdown_request(request)
             finally:self.slots.release()
     server=BoundedServer(address,RelayHandler);server.registry=registry;return server

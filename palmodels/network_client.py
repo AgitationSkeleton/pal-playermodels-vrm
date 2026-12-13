@@ -14,7 +14,7 @@ def text(path,limit=65536):
 
 class Client:
  def __init__(self,root):
-  self.root=Path(root);self.last_selection=None;self.session=None;self.managed=set();self.generation=-1;self.authority=None;self.context=None;self.last_success=None
+  self.root=Path(root);self.last_selection=None;self.session=None;self.managed=set();self.generation=-1;self.authority=None;self.context=None;self.last_success=None;self.live=None
   try:
    values=json.loads(text(self.root/'network-managed.json'))
    if not isinstance(values,list)or len(values)>128:raise ValueError()
@@ -72,19 +72,29 @@ class Client:
  def tick(self):
   try:return self._tick()
   except Exception as error:
-   transient=isinstance(error,(urllib.error.URLError,TimeoutError,ConnectionError))and not isinstance(error,urllib.error.HTTPError)
-   try:context=text(self.root/'network-context.txt',128)
-   except Exception:context=None
-   if transient and self.last_success is not None and time.monotonic()-self.last_success<8 and context==self.context:
+   trust_error=isinstance(error,ssl.SSLError)or isinstance(getattr(error,'reason',None),ssl.SSLError)
+   transient=isinstance(error,(urllib.error.URLError,TimeoutError,ConnectionError))and not isinstance(error,urllib.error.HTTPError)and not trust_error
+   safe=False
+   if transient:
+    try:
+     context=text(self.root/'network-context.txt',128);heartbeat=self.root/'local-player.txt'
+     fresh=heartbeat.exists()and -2<=time.time()-heartbeat.stat().st_mtime<=15
+     live=(text(heartbeat,32),text(self.root/'local-uid.txt',64),self.roster(bool(context)),text(self.root/'network.json'))
+     safe=fresh and context==self.context and live==self.live
+    except Exception:pass
+   if transient and self.last_success is not None and time.monotonic()-self.last_success<8 and safe:
     atomic(self.root/'network-status.json',json.dumps({'state':'degraded','reason':'Relay temporarily unavailable; existing lease is not extended'}))
    else:
     self.clear()
-    atomic(self.root/'network-status.json',json.dumps({'state':'disconnected','reason':type(error).__name__}))
+    reason='tls-validation-failed'if trust_error else 'relay-http-'+str(error.code)if isinstance(error,urllib.error.HTTPError)else type(error).__name__
+    atomic(self.root/'network-status.json',json.dumps({'state':'disconnected','reason':reason}))
    raise
  def _tick(self):
   path=self.root/'network.json'
-  if not path.exists():self.clear();self.authority=None;return
-  config=json.loads(text(path));own=player_id(config['playerId']);uid=player_uid(config['playerUid'])if config.get('playerUid')is not None else None
+  if not path.exists():
+   self.clear();self.authority=None
+   atomic(self.root/'network-status.json',json.dumps({'state':'disabled'}));return
+  config_text=text(path);config=json.loads(config_text);own=player_id(config['playerId']);uid=player_uid(config['playerUid'])if config.get('playerUid')is not None else None
   heartbeat=self.root/'local-player.txt'
   if not heartbeat.exists()or not -2<=time.time()-heartbeat.stat().st_mtime<=15:raise ProtocolError('No active Palworld player heartbeat')
   actual=text(heartbeat,32)
@@ -109,6 +119,10 @@ class Client:
   own_row=next((row for row in rows if row['playerId']==own),None)
   if uid and (not own_row or own_row.get('playerUid')!=uid):raise ProtocolError('Relay does not support the configured stable identity')
   if context!=text(self.root/'network-context.txt',128)or actual!=text(heartbeat,32)or actual_uid!=text(self.root/'local-uid.txt',64):raise ProtocolError('Game identity changed during synchronization')
+  if not own_row or own_row['avatar']!=local:raise ProtocolError('Relay did not acknowledge the selected model')
+  if config_text!=text(path):raise ProtocolError('Relay configuration changed during synchronization')
+  if not heartbeat.exists()or not -2<=time.time()-heartbeat.stat().st_mtime<=15:raise ProtocolError('Game heartbeat expired during synchronization')
+  if roster!=self.roster(bool(uid or context)):raise ProtocolError('Game roster changed during synchronization')
   folder=self.root/'players';folder.mkdir(exist_ok=True);new=set();missing=[];unmatched=[];planned={}
   by_uid={value:key for key,value in (roster or {}).items()if value}
   for row in rows:
@@ -132,6 +146,7 @@ class Client:
   for pid in self.managed-new:
    target=folder/(str(pid)+'.txt')
    if target.exists():target.unlink()
+  self.live=(actual,actual_uid,roster,config_text)
   self.managed=new;self.last_selection=local;self.session=config['session'];self.generation=data['generation'];self.last_success=time.monotonic()
   atomic(self.root/'network-managed.json',json.dumps(sorted(new)))
   atomic(self.root/'network-status.json',json.dumps({'state':'connected','identityMode':'stable'if uid else 'numeric-compatibility','generation':self.generation,'peers':len(new),'missingModels':missing,'waitingForRoster':unmatched},indent=2))
@@ -142,7 +157,7 @@ class Client:
   for pid in self.managed:
    target=self.root/'players'/(str(pid)+'.txt')
    if target.exists():target.unlink()
-  self.managed=set();self.last_success=None
+  self.managed=set();self.last_success=None;self.live=None
   managed=self.root/'network-managed.json'
   if managed.exists():managed.unlink()
 

@@ -9,6 +9,10 @@ $palPidFile=Join-Path $palRuntime 'catalog-worker.pid'
 $palVersionFile=Join-Path $palRuntime 'catalog-worker.version'
 $palBuildFile=Join-Path (Split-Path $PSScriptRoot -Parent) 'build-id.txt'
 $palVersion=(Get-FileHash -LiteralPath $palWorker -Algorithm SHA256).Hash
+foreach ($palModuleName in @('network_client.py','multiplayer.py')) {
+ $palModule=Join-Path (Split-Path $PSScriptRoot -Parent) ('palmodels/'+$palModuleName)
+ if (Test-Path -LiteralPath $palModule) { $palVersion += (Get-FileHash -LiteralPath $palModule -Algorithm SHA256).Hash }
+}
 if (Test-Path -LiteralPath $palBuildFile) { $palVersion += (Get-Content -LiteralPath $palBuildFile -Raw).Trim() }
 if (Test-Path -LiteralPath $palPidFile) {
  $palOldPid=0

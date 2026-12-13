@@ -28,3 +28,11 @@ controller.GetDefaultPlayerCharacter=function()return local_pawn end
 controller.GetPropertyValue=function(_,key)if key=='Pawn'then return object('Mount')end end
 Renderer.counter=0;Renderer.tick();assert(Renderer.active.Local,'Mount possession must retain the real local player character')
 print('Mounted controller local-player discovery passed.')
+write('/players/2.txt',b);Renderer.active={};Renderer.failed={}
+local candidates={local_pawn,remote}
+FindAllOf=function(class)if class=='PlayerController'then return {controller}elseif class=='PalPlayerCharacter'then return candidates else return {}end end
+Renderer.counter=0;Renderer.tick();assert(Renderer.active.Remote,'Relevant remote pawn must attach')
+candidates={local_pawn};Renderer.counter=0;Renderer.tick();assert(not Renderer.active.Remote,'Removed remote actors must release their renderer')
+local respawn=object('RemoteRespawn',{PlayerState=object('RespawnState',{PlayerId=2})})
+candidates={local_pawn,respawn};Renderer.counter=0;Renderer.tick();assert(Renderer.active.RemoteRespawn,'Recreated remote pawn must reattach its model')
+print('Remote actor relevance removal and respawn reattachment passed.')
