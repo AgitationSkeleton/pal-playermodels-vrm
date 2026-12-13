@@ -10,6 +10,21 @@ local function write(path,text)
  if os.rename(path..'.tmp',path)then return true end
  os.remove(path);return os.rename(path..'.tmp',path)
 end
+local function object_key(object)
+ local key=label(object);local ok,address=pcall(function()return object:GetAddress()end)
+ return key..(ok and ':'..tostring(address)or '')
+end
+function M.is_local_controller(controller)
+ if not valid(controller)then return false end
+ local ok,local_only=pcall(function()return controller:IsLocalController()end)
+ if not ok or not local_only then return false end
+ local current=prop(prop(controller,'Player'),'PlayerController')
+ return not valid(current)or current==controller
+end
+function M.world_key(object)
+ local ok,world=pcall(function()return object:GetWorld()end)
+ if ok and valid(world)then return object_key(world)end
+end
 function M.uid(state)
  local value=prop(state,'PlayerUId');if not value then return nil end
  local ok,text=pcall(function()
@@ -31,21 +46,22 @@ function M.init(config,log)
 end
 function M.tick()
  local now=os.time();if M.lastTime==now then return end;M.lastTime=now
- local state=nil;local pawn=nil
+ local state=nil;local pawn=nil;local controller_world=nil
  for _,controller in ipairs(objects('PlayerController'))do
-  if valid(controller)then local ok,own=pcall(function()return controller:IsLocalController()end)
-   if ok and own then pawn=prop(controller,'Pawn');state=prop(controller,'PlayerState')or prop(pawn,'PlayerState');break end
-  end
+  if M.is_local_controller(controller)then controller_world=M.world_key(controller);pawn=prop(controller,'Pawn');state=prop(controller,'PlayerState')or prop(pawn,'PlayerState');break end
  end
+ local state_world=M.world_key(state)
+ if controller_world and state_world and controller_world~=state_world then state=nil end
+ local current_world=controller_world or state_world
  local own=prop(state,'PlayerId');local uid=M.uid(state)
- local identity=valid(state)and (label(state)..':'..tostring(own)..':'..tostring(uid))or 'disconnected'
+ local identity=valid(state)and (object_key(state)..':'..tostring(own)..':'..tostring(uid)..':'..tostring(current_world))or 'disconnected'
  if identity~=M.identity then M.identity=identity;M.generation=M.generation+1;os.remove(M.config.RuntimeRoot..'/network-lease.txt');os.remove(M.config.RuntimeRoot..'/local-player.txt')end
  local context=M.nonce..'-'..M.generation
  if context~=M.writtenContext then if not write(M.config.RuntimeRoot..'/network-context.txt',context..'\n')then return end;M.writtenContext=context end
  local rows={}
  for _,peer in ipairs(objects('PalPlayerState'))do
   local id=prop(peer,'PlayerId')
-  if type(id)=='number'and id%1==0 and id>=0 and id<=2147483647 and not prop(peer,'bIsInactive')then
+  if type(id)=='number'and id%1==0 and id>=0 and id<=2147483647 and not prop(peer,'bIsInactive')and (not current_world or M.world_key(peer)==current_world)then
    local name='Player';pcall(function()local v=peer:GetPlayerName();name=type(v)=='string'and v or v:ToString()end)
    rows[#rows+1]=tostring(id)..'\t'..tostring(name):gsub('[\r\n\t]',' ')..'\t'..(M.uid(peer)or '')
   end

@@ -41,6 +41,16 @@ python tools/multiplayer.py status --runtime runtime
 
 This reports connection state, heartbeat freshness, missing-model counts, and lease validity without tokens, GUIDs, player names, or endpoint addresses. Paths are relative to the directory where you run the command. The installed copy of this tool is under Service/tools; pass the actual RuntimeRoot when inspecting an installed mod.
 
+## World and object lifecycle
+
+The identity context includes the owning world and PlayerState object identity. A world change invalidates the previous lease even when seamless travel preserves the PlayerState. When the local world is available through the documented UE4SS GetWorld API, roster and pawn discovery exclude other worlds and actors whose world cannot be resolved. A controller whose UPlayer now references a replacement controller is ignored. A known controller/PlayerState world mismatch suppresses the heartbeat until the transition settles.
+
+World queries are protected against unavailable APIs. If the local world cannot be resolved, the prior compatibility discovery remains available; world isolation is not guaranteed in that fallback. Actual runtime world resolution still needs confirmation in the game. Object names alone are not treated as proof that an existing renderer remains bound to the current pawn: a changed pawn or Mesh component rebuilds the presentation and restores the old component state through normal cleanup.
+
+Mocked engine tests cover persisted PlayerState travel, stale-world roster/pawn exclusion, transitional world mismatches, retired controller ownership, same-name pawn replacement, and mesh replacement. These are regression checks, not evidence that multiplayer travel has been exercised inside Palworld.
+
+References: [UE4SS UObject GetWorld and pointer equality](https://docs.ue4ss.com/v4.0.0/lua-api/classes/uobject.html), [Epic UPlayer ownership](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/Engine/UPlayer?application_version=5.5), and [Epic multiplayer travel](https://dev.epicgames.com/documentation/en-us/unreal-engine/travelling-in-multiplayer-in-unreal-engine).
+
 ## Validation still required
 
 Automated tests cover two HTTPS clients, certificate/authentication failures, model switching and withdrawal, missing assets, stable identity mapping across changed numeric IDs, replay protection, helper restart cleanup, transient outages, heartbeat expiry, in-flight configuration/roster changes, rejected selection acknowledgements, stalled TLS handshakes, real TLS hostname rejection, and mocked engine discovery/lease enforcement including remote actor removal and recreation. They do not replace an in-game test.

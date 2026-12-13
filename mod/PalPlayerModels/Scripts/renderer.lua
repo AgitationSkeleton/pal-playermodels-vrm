@@ -465,10 +465,12 @@ function M.tick()
     if M.counter%30==1 or M.discovery_at~=os.time() then
         M.discovery_at=os.time()
         for k,v in pairs(M.failed)do if type(v)~='number'or v<=os.time()then M.failed[k]=nil end end
-        local local_pawn=nil
+        local bridge_ok,bridge=pcall(require,'network')
+        local local_pawn=nil;local local_controller=nil
         for _,c in ipairs(FindAllOf("PlayerController") or {}) do
-            if valid(c) then local ok,v=pcall(function()return c:IsLocalController()end);if ok and v then local_pawn=local_player_pawn(c);break end end
+            if valid(c) then local ok,v=pcall(function()if bridge_ok then return bridge.is_local_controller(c)end;return c:IsLocalController()end);if ok and v then local_controller=c;local_pawn=local_player_pawn(c);break end end
         end
+        local current_world=bridge_ok and bridge.world_key(local_controller or local_pawn)or nil
         local alive={};local active_count=0
         local pawns={};local candidates=FindAllOf("PalPlayerCharacter") or {}
         for _,candidate in ipairs(candidates)do
@@ -478,7 +480,7 @@ function M.tick()
             if not valid(local_pawn) or label(candidate)~=label(local_pawn)then pawns[#pawns+1]=candidate end
         end
         for _,pawn in ipairs(pawns) do
-            if valid(pawn) then
+            if valid(pawn)and (not current_world or bridge.world_key(pawn)==current_world)then
                 local key=label(pawn);alive[key]=true
                 local player=property(pawn,"PlayerState");local player_id=property(player,"PlayerId")
                 local is_local=valid(local_pawn) and key==label(local_pawn)
@@ -491,6 +493,7 @@ function M.tick()
                 elseif active_count<(M.config.MaxAvatars or 4) then
                     active_count=active_count+1
                     local existing=M.active[key]
+                    if existing and (existing.pawn~=pawn or existing.mesh~=property(pawn,"Mesh"))then M.clear(key);existing=nil end
                     if existing and M.config.HideOriginal~=false then M.reconcile_visibility(existing) end
                     if not existing or existing.id~=id then
                         local failure_key=key..":"..id
