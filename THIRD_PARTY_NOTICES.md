@@ -1,0 +1,1 @@
+UE4SS is separately installed: https://github.com/Okaetsu/RE-UE4SS . Its loader is not included here. Optional Python, NumPy and Pillow distributions retain their own licenses. No game or character assets are included.
