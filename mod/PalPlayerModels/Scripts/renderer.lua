@@ -24,9 +24,39 @@ end
 local function valid(o) if not o then return false end;local ok,v=pcall(function()return o:IsValid()end);return ok and v end
 local function property(o,k) if not valid(o) then return nil end;local ok,v=pcall(function()return o:GetPropertyValue(k)end);if ok then return v end end
 local function label(o) if not valid(o) then return "<invalid>" end;return o:GetFullName() end
+local function local_player_pawn(controller)
+    local ok,pawn=pcall(function()return controller:GetDefaultPlayerCharacter()end)
+    if ok and valid(pawn)then return pawn end
+    return property(controller,"Pawn")
+end
 local function plain(name) return name:lower():gsub("[^a-z0-9]","") end
 local function read_text(path)
     local f=io.open(path,"rb");if not f then return nil end;local s=f:read(128);f:close();return s and s:match("^%s*([0-9a-f]+)%s*$")
+end
+function M.remote_selection(root,pid,state)
+    if type(pid)~='number'or pid%1~=0 or pid<0 or pid>2147483647 then return nil end
+    local function read(path,limit)local f=io.open(path,'rb');if not f then return nil end;local v=f:read(limit+1);f:close();if v and #v<=limit then return v end end
+    local function exists(path)local f=io.open(path,'rb');if not f then return false end;f:close();return true end
+    local lease=read(root..'/network-lease.txt',4096)
+    local required=lease or exists(root..'/network.json')or exists(root..'/network-managed.json')or exists(root..'/network-context.txt')
+    local mode=nil
+    if required then
+        if not lease then return nil end
+        local expiry,context,kind,ids=lease:match('^(%d+)\t([%w%-]*)\t(%a+)\t([,%d]+)%s*$')
+        local now=os.time();expiry=tonumber(expiry)
+        if (kind~='uid'and kind~='numeric')or not expiry or expiry<=now or expiry>now+30 or not ids:find(','..tostring(math.floor(pid))..',',1,true)then return nil end
+        local current=read(root..'/network-context.txt',128)or '';current=current:match('^%s*(.-)%s*$')
+        if context~=current then return nil end;mode=kind
+    end
+    local value=read(root..'/players/'..tostring(math.floor(pid))..'.txt',128)
+    if not value then return nil end
+    local id,uid=value:match('^([0-9a-f]+)%s*([0-9a-f]*)%s*$')
+    if not id or #id~=64 then return nil end
+    if uid~='' or mode=='uid'then
+        local ok,network=pcall(require,'network')
+        if #uid~=32 or not ok or network.uid(state)~=uid then return nil end
+    end
+    return id
 end
 local function copy_pose(mesh,bone,space) return Math.transform(mesh:GetSocketTransform(FName(bone),space or 2)) end
 local identity={Rotation={X=0,Y=0,Z=0,W=1},Translation={X=0,Y=0,Z=0},Scale3D={X=1,Y=1,Z=1}}
@@ -427,15 +457,17 @@ function M.spawn(pawn,id)
     M.log("avatar_loaded id="..id.." player="..key.." sections="..#model.sections)
 end
 function M.tick()
-    if _G.PPM_NETWORK then local ok,e=pcall(_G.PPM_NETWORK.tick);if not ok then M.log('network_tick_failed='..tostring(e));_G.PPM_NETWORK=nil end end
+    if _G.PPM_NETWORK then local ok,e=pcall(_G.PPM_NETWORK.tick);if not ok then if not M.network_error_at or os.time()>=M.network_error_at then M.log('network_tick_failed='..tostring(e));M.network_error_at=os.time()+5 end end end
     if _G.PPM_MENU then local ok,err=pcall(_G.PPM_MENU.tick);if not ok then M.log("menu_tick_failed="..tostring(err));pcall(_G.PPM_MENU.shutdown);_G.PPM_MENU=nil end end
     local frame_start=os.clock()
     if M.paused or not M.config.RuntimeEnabled then return end
     M.counter=M.counter+1
-    if M.counter%30==1 then
+    if M.counter%30==1 or M.discovery_at~=os.time() then
+        M.discovery_at=os.time()
+        for k,v in pairs(M.failed)do if type(v)~='number'or v<=os.time()then M.failed[k]=nil end end
         local local_pawn=nil
         for _,c in ipairs(FindAllOf("PlayerController") or {}) do
-            if valid(c) then local ok,v=pcall(function()return c:IsLocalController()end);if ok and v then local_pawn=property(c,"Pawn");break end end
+            if valid(c) then local ok,v=pcall(function()return c:IsLocalController()end);if ok and v then local_pawn=local_player_pawn(c);break end end
         end
         local alive={};local active_count=0
         local pawns={};local candidates=FindAllOf("PalPlayerCharacter") or {}
@@ -452,10 +484,7 @@ function M.tick()
                 local is_local=valid(local_pawn) and key==label(local_pawn)
                 local id=is_local and read_text(M.config.RuntimeRoot.."/local.txt") or nil
                 if not is_local and type(player_id)=="number" and player_id>=0 and player_id<=2147483647 then
-                    id=read_text(M.config.RuntimeRoot.."/players/"..tostring(math.floor(player_id))..".txt")
-                end
-                if is_local and type(player_id)=="number" then
-                    local f=io.open(M.config.RuntimeRoot.."/local-player.txt","w");if f then f:write(tostring(math.floor(player_id)),"\n");f:close() end
+                    id=M.remote_selection(M.config.RuntimeRoot,player_id,player)
                 end
                 if id and #id~=64 then id=nil end
                 if not id then M.clear(key)
@@ -467,7 +496,7 @@ function M.tick()
                         local failure_key=key..":"..id
                         if not M.failed[failure_key] then
                             local ok,message=pcall(M.spawn,pawn,id)
-                            if not ok then M.clear(key);M.failed[failure_key]=true;M.log("avatar_failed: "..tostring(message)) end
+                            if not ok then M.clear(key);M.failed[failure_key]=os.time()+5;M.log("avatar_failed: "..tostring(message)) end
                         end
                     end
                 else M.clear(key) end
@@ -501,7 +530,7 @@ function M.tick()
                 for index,section in ipairs(state.model.sections) do state.component:UpdateMeshSection(index-1,section.positions,section.normals,{}, {}, {}) end
                 M.profile_submit=(M.profile_submit or 0)+(os.clock()-submit_start)
             end)
-            if not ok then M.clear(key);M.failed[key..":"..state.id]=true;M.log("avatar_update_failed: "..tostring(message)) end
+            if not ok then M.clear(key);M.failed[key..":"..state.id]=os.time()+5;M.log("avatar_update_failed: "..tostring(message)) end
         end
     end
     if next(M.active) then

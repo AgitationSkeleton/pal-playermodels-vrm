@@ -14,12 +14,20 @@ def avatar_id(value):
     if not isinstance(value,str) or (value and not re.fullmatch('[0-9a-f]{64}',value)):raise ProtocolError('Invalid avatar hash')
     return value
 
+def player_uid(value):
+    if not isinstance(value,str):raise ProtocolError('Invalid stable player identity')
+    value=value.lower().replace('-','').replace('{','').replace('}','')
+    if not re.fullmatch('[0-9a-f]{32}',value)or value=='0'*32:raise ProtocolError('Invalid stable player identity')
+    return value
+
 class Registry:
-    def __init__(self,bindings,session=None,clock=time.monotonic,ttl=20,state_path=None):
+    def __init__(self,bindings,session=None,clock=time.monotonic,ttl=20,state_path=None,identities=None):
         if not 1<=len(bindings)<=128:raise ProtocolError('Expected 1?128 player credentials')
         if session is not None and (not isinstance(session,str) or not re.fullmatch('[0-9a-f]{32}',session)):raise ProtocolError('Invalid session ID')
         self.bindings={hashlib.sha256(token.encode()).digest():player_id(pid) for token,pid in bindings.items()}
         if len(set(self.bindings.values()))!=len(self.bindings):raise ProtocolError('Duplicate player binding')
+        self.identities={player_id(int(pid)):player_uid(uid)for pid,uid in (identities or {}).items()}
+        if not set(self.identities).issubset(set(self.bindings.values()))or len(set(self.identities.values()))!=len(self.identities):raise ProtocolError('Invalid stable identity bindings')
         self.session=session or secrets.token_hex(16);self.clock=clock;self.ttl=ttl;self.generation=0;self.records={};self.revisions={};self.lock=threading.RLock();self.state_path=Path(state_path) if state_path else None
         if self.state_path and self.state_path.exists():
             state=json.loads(self.state_path.read_text())
@@ -42,7 +50,7 @@ class Registry:
         with self.lock:
             self.expire()
             if pid in self.records:self.records[pid]['seen']=self.clock()
-            return {'protocol':PROTOCOL,'session':self.session,'generation':self.generation,'nextRevision':self.revisions.get(pid,0)+1,'players':[{'playerId':key,'avatar':v['avatar'],'revision':v['revision']} for key,v in sorted(self.records.items())]}
+            return {'protocol':PROTOCOL,'session':self.session,'generation':self.generation,'nextRevision':self.revisions.get(pid,0)+1,'players':[{'playerId':key,'avatar':v['avatar'],'revision':v['revision'],**({'playerUid':self.identities[key]}if key in self.identities else {})} for key,v in sorted(self.records.items())]}
     def select(self,pid,data):
         with self.lock:
             if not isinstance(data,dict) or (type(data.get('protocol')) is not int or data.get('protocol')!=PROTOCOL) or data.get('session')!=self.session:raise ProtocolError('Wrong protocol/session')

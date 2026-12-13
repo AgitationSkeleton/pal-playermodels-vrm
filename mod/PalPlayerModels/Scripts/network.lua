@@ -1,28 +1,59 @@
--- Game-thread identity bridge for the authenticated shared-cache relay helper.
-local M={counter=0}
+-- Game-thread identity bridge; the relay never controls gameplay replication.
+local M={generation=0}
 local function valid(o)local ok,v=pcall(function()return o and o:IsValid()end);return ok and v end
 local function prop(o,key)if not valid(o)then return nil end;local ok,v=pcall(function()return o:GetPropertyValue(key)end);if ok then return v end end
-function M.init(config,log)M.config=config;M.log=log;log('multiplayer_backend=authenticated-shared-cache-v1; relay setup required')end
+local function label(o)local ok,v=pcall(function()return o:GetFullName()end);return ok and v or ''end
+local function objects(class)local ok,v=pcall(FindAllOf,class);return ok and v or {}end
+local function write(path,text)
+ local f=io.open(path..'.tmp','w');if not f then return end;f:write(text);f:close()
+ -- The Windows C runtime cannot replace an existing destination with rename.
+ if os.rename(path..'.tmp',path)then return true end
+ os.remove(path);return os.rename(path..'.tmp',path)
+end
+function M.uid(state)
+ local value=prop(state,'PlayerUId');if not value then return nil end
+ local ok,text=pcall(function()
+  local words={value.A,value.B,value.C,value.D};local parts={}
+  for _,n in ipairs(words)do if type(n)~='number'then return nil end;parts[#parts+1]=string.format('%08x',math.floor(n)&0xffffffff)end
+  if #parts~=4 then return nil end;return table.concat(parts)
+ end)
+ if not ok or not text then
+  ok,text=pcall(function()return value:ToString()end)
+  if ok and type(text)=='string'then text=text:lower():gsub('[{}%-]','')else text=nil end
+ end
+ if type(text)=='string'and #text==32 and not text:find('[^0-9a-f]')and text~=string.rep('0',32)then return text end
+end
+function M.init(config,log)
+ M.config=config;M.log=log;M.lastTime=nil;M.identity=nil;M.writtenContext=nil
+ M.generation=M.generation+1;M.nonce=tostring(os.time())..'-'..tostring(math.floor(os.clock()*1000000))..'-'..M.generation
+ os.remove(config.RuntimeRoot..'/network-lease.txt')
+ log('multiplayer_backend=authenticated-shared-cache; stable identity optional; relay setup required')
+end
 function M.tick()
- M.counter=M.counter+1;if M.counter%30~=1 then return end
- local own=nil;local lines={}
- for _,controller in ipairs(FindAllOf('PlayerController')or{})do
-  if valid(controller)then
-   local ok,local_only=pcall(function()return controller:IsLocalController()end)
-   if ok and local_only then own=prop(prop(prop(controller,'Pawn'),'PlayerState'),'PlayerId');break end
+ local now=os.time();if M.lastTime==now then return end;M.lastTime=now
+ local state=nil;local pawn=nil
+ for _,controller in ipairs(objects('PlayerController'))do
+  if valid(controller)then local ok,own=pcall(function()return controller:IsLocalController()end)
+   if ok and own then pawn=prop(controller,'Pawn');state=prop(controller,'PlayerState')or prop(pawn,'PlayerState');break end
   end
  end
- for _,state in ipairs(FindAllOf('PalPlayerState')or{})do
-  local id=prop(state,'PlayerId')
-  if type(id)=='number' and id>=0 and id<=2147483647 then
-   local name='Player';pcall(function()name=state:GetPlayerName():ToString()end)
-   lines[#lines+1]=tostring(math.floor(id))..'\t'..tostring(name):gsub('[\r\n\t]',' ')
+ local own=prop(state,'PlayerId');local uid=M.uid(state)
+ local identity=valid(state)and (label(state)..':'..tostring(own)..':'..tostring(uid))or 'disconnected'
+ if identity~=M.identity then M.identity=identity;M.generation=M.generation+1;os.remove(M.config.RuntimeRoot..'/network-lease.txt');os.remove(M.config.RuntimeRoot..'/local-player.txt')end
+ local context=M.nonce..'-'..M.generation
+ if context~=M.writtenContext then if not write(M.config.RuntimeRoot..'/network-context.txt',context..'\n')then return end;M.writtenContext=context end
+ local rows={}
+ for _,peer in ipairs(objects('PalPlayerState'))do
+  local id=prop(peer,'PlayerId')
+  if type(id)=='number'and id%1==0 and id>=0 and id<=2147483647 and not prop(peer,'bIsInactive')then
+   local name='Player';pcall(function()local v=peer:GetPlayerName();name=type(v)=='string'and v or v:ToString()end)
+   rows[#rows+1]=tostring(id)..'\t'..tostring(name):gsub('[\r\n\t]',' ')..'\t'..(M.uid(peer)or '')
   end
  end
- local f=io.open(M.config.RuntimeRoot..'/network-roster.tsv','w');if f then f:write(table.concat(lines,'\n'),'\n');f:close()end
+ write(M.config.RuntimeRoot..'/network-roster.tsv',table.concat(rows,'\n')..'\n')
  local path=M.config.RuntimeRoot..'/local-player.txt'
- if type(own)=='number' and own>=0 and own<=2147483647 then
-  f=io.open(path,'w');if f then f:write(tostring(math.floor(own)),'\n');f:close()end
- else os.remove(path)end
+ if type(own)=='number'and own%1==0 and own>=0 and own<=2147483647 then
+  write(M.config.RuntimeRoot..'/local-uid.txt',(uid or '')..'\n');write(path,tostring(own)..'\n')
+ else os.remove(path);os.remove(M.config.RuntimeRoot..'/local-uid.txt')end
 end
 return M

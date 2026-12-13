@@ -1,7 +1,50 @@
-# Optional appearance relay
+﻿# Multiplayer behavior and setup
 
-Palworld handles gameplay replication. The relay exchanges authenticated player-to-model hashes, not meshes or game commands. Modded clients need matching local models; stock clients keep normal appearances.
+Multiplayer appearances are experimental. No real two-client Palworld session has been verified. Automated relay and mocked engine tests cannot confirm current game reflection, remote animation, equipment, expressions, or performance.
 
-`python tools/multiplayer.py setup --players 1 2 --hostname localhost` creates a local test session and per-player TLS credentials. Use actual authenticated player identifiers for a real session. `python tools/multiplayer.py serve` starts the relay. Setup requires OpenSSL on PATH or standard Git for Windows.
+Palworld replicates gameplay and animated player actors. Each modded client renders its own cosmetic replacement on those actors. The optional authenticated HTTPS relay exchanges model hashes only. It does not replicate meshes, install models, or inject gameplay RPCs. Each participant needs the core mod and exactly matching model files in their local cache. Unmodded clients retain normal appearances. A game server does not need this cosmetic renderer; the appearance relay is a separate service.
 
-Give each player only their own client directory privately. Keep network.json, keys, certificates, tokens and runtime directories out of repositories. Use a reachable HTTPS endpoint and explicit certificate trust; retain identity/TLS checks. Local transport tests pass; real two-client game validation is pending.
+UE documents that PlayerState replicates to clients and remote owning controllers may be absent. Remote discovery therefore uses pawn PlayerState, rather than depending on remote PlayerControllers. The local identity bridge reads the local controller's PlayerState even while its pawn is absent, which accommodates death and respawn. Local rendering prefers the real player character when mount possession changes the controller pawn.
+
+## Preferred identity mode
+
+Palworld's reflected PlayerUId is read as a 128-bit GUID. Its representation and availability on remote clients still need confirmation in the current game. GUID mode fails closed if that identity is missing or ambiguous. It never silently downgrades to numeric matching.
+
+While in a world, local-player.txt and local-uid.txt in the private runtime directory contain your current numeric ID and GUID. Have each participant privately provide their own GUID to the relay operator. Do not publish these runtime files. Create a private bindings.json mapping distinct credential slots to GUID strings, for example:
+
+```json
+{"1":"11111111111111111111111111111111","2":"22222222222222222222222222222222"}
+```
+
+These are synthetic examples. Slots are host-assigned labels in GUID mode, not the game's current numeric IDs.
+
+```console
+python tools/multiplayer.py setup --players 1 2 --hostname relay.example.com --uid-bindings bindings.json
+python tools/multiplayer.py serve --bind 0.0.0.0
+```
+
+Setup needs OpenSSL on PATH or standard Git for Windows. It creates private per-player client directories under runtime/multiplayer. Privately give each participant only their own network.json and relay-cert.pem, and place those two files in that client's active RuntimeRoot. Keep the relay private key exclusively on the relay host. Use a reachable endpoint and allow its configured TCP port. The default serve binding is localhost; an explicit external binding is needed for other machines. Do not disable TLS verification. Preserve registry-state.json when restarting the same relay session so revision checks survive restarts. Setup deliberately refuses to overwrite an existing session.
+
+The relay binds each credential to a host-approved GUID. Clients resolve that GUID to the live replicated numeric ID. Reconnects can change numeric IDs without changing credentials. Host approval protects against accidental identity claims; this is not a cryptographic attestation of a player's Steam account or game-server membership. Use a separate relay session for each game group/world; do not reuse one across unrelated worlds.
+
+Without --uid-bindings, setup retains numeric compatibility mode: --players must be actual current game PlayerIds. Numeric IDs may change or be reused after reconnects. Rebind credentials for changed IDs; this mode cannot provide the identity guarantees of GUID mode.
+
+## Recovery and limits
+
+The bridge publishes a once-per-second roster and a local identity context. The helper polls independently of rendering. Context changes invalidate old leases. Heartbeats and rosters expire after 15 seconds. Successful synchronization issues a 10-second lease scoped to the identity context and authorized peer IDs. The renderer checks the lease and any bound GUID before applying an appearance. A dead helper cannot leave peer selections active indefinitely.
+
+Transient transport outages preserve an existing lease for at most its original lifetime; they never renew it. Authentication errors, malformed snapshots, identity mismatches, expired heartbeats, and context changes clear managed appearances immediately. Missing cached models leave the normal appearance visible and recover on later successful polling. Failed renderer attachment/update attempts retry after five seconds. The existing avatar cap favors the local player and limits remote rendering cost.
+
+```console
+python tools/multiplayer.py status --runtime runtime
+```
+
+This reports connection state, heartbeat freshness, missing-model counts, and lease validity without tokens, GUIDs, player names, or endpoint addresses. Paths are relative to the directory where you run the command. The installed copy of this tool is under Service/tools; pass the actual RuntimeRoot when inspecting an installed mod.
+
+## Validation still required
+
+Automated tests cover two HTTPS clients, certificate/authentication failures, model switching and withdrawal, missing assets, stable identity mapping across changed numeric IDs, replay protection, helper restart cleanup, transient outages, heartbeat expiry, and mocked engine discovery/lease enforcement. They do not replace an in-game test.
+
+When two clients are available, verify listen-host and dedicated-server play; join/rejoin, death/respawn and travel; model changes in both directions; leaving the server; mismatched/missing models; relay interruption; clothing and held items; expressions and remote animation; and performance near the avatar cap. A separate Steam account/client is required for meaningful game-network validation.
+
+Sources: [Epic PlayerState reference](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/GameFramework/APlayerState?application_version=5.5), [Epic multiplayer travel](https://dev.epicgames.com/documentation/en-us/unreal-engine/travelling-in-multiplayer-in-unreal-engine), [Palworld UE4SS hook guidance](https://pwmodding.wiki/docs/developers/ue4ss-modding/lua-mods/ue4ss-functions), [UE4SS Lua API](https://docs.ue4ss.com/release/lua-api.html). Documentation supports the design; current Palworld reflection and multiplayer rendering remain unverified.

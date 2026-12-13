@@ -118,9 +118,8 @@ if __name__=='__main__':
     def network_poll():
         while True:
             try:network.tick()
-            except Exception as e:
-                network.clear()
-                atomic(args.root/'runtime/network-status.json',json.dumps({'state':'disconnected','error':str(e)}))
+            except Exception:
+                pass  # Client owns lease expiry, cleanup, and sanitized connection status.
             if not args.watch:return
             time.sleep(2)
     if args.watch:

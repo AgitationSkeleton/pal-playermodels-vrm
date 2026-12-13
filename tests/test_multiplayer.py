@@ -62,6 +62,18 @@ class TlsIntegrationTests(unittest.TestCase):
     self.assertEqual((first.root/'players/2.txt').read_text().strip(),HB);self.assertEqual((second.root/'players/1.txt').read_text().strip(),HA)
     (second.root/'local.txt').write_text('');poll(second);poll(first);self.assertFalse((first.root/'players/2.txt').exists())
     (second.root/'local.txt').write_text('3'*64);poll(second);poll(first);self.assertTrue(json.loads((first.root/'network-status.json').read_text())['missingModels']);self.assertFalse((first.root/'players/2.txt').exists())
+    # Rebind host credential slots to stable identities; live IDs may now differ.
+    registry.identities={1:'1'*32,2:'2'*32}
+    for client,pid in ((first,1),(second,2)):
+     config=json.loads((client.root/'network.json').read_text());config['playerUid']=str(pid)*32
+     (client.root/'network.json').write_text(json.dumps(config));(client.root/'local-player.txt').write_text(str(pid*101));(client.root/'local-uid.txt').write_text(str(pid)*32)
+     (client.root/'network-context.txt').write_text('live-1');(client.root/'network-roster.tsv').write_text('101\tOne\t'+'1'*32+'\n202\tTwo\t'+'2'*32+'\n')
+    (second.root/'local.txt').write_text(HB);poll(second);poll(first)
+    self.assertEqual((first.root/'players/202.txt').read_text().strip(),HB+'\t'+'2'*32)
+    for client in (first,second):
+     (client.root/'network-roster.tsv').write_text('101\tOne\t'+'1'*32+'\n303\tTwo\t'+'2'*32+'\n')
+    (second.root/'local-player.txt').write_text('303');poll(second);poll(first)
+    self.assertFalse((first.root/'players/202.txt').exists());self.assertTrue((first.root/'players/303.txt').exists())
     first.clear();self.assertEqual(first.managed,set())
     config=json.loads((first.root/'network.json').read_text());config['token']='invalid';(first.root/'network.json').write_text(json.dumps(config))
     with self.assertRaises(urllib.error.HTTPError) as raised:poll(first)

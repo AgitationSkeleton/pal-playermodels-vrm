@@ -13,3 +13,18 @@ Renderer.tick();assert(Renderer.active.Local and not Renderer.active.Remote,'Loc
 Renderer.config.MaxAvatars=2;Renderer.counter=0;Renderer.tick();assert(Renderer.active.Remote and Renderer.active.Remote.id==b,'Remote registry mapping must attach')
 write('/players/2.txt','');Renderer.counter=0;Renderer.tick();assert(not Renderer.active.Remote,'Withdrawn registry mapping must restore remote default')
 print('Multiplayer local priority, remote mapping and withdrawal checks passed.')
+local real_time=os.time;local now=real_time();os.time=function()return now end
+Renderer.active={};Renderer.failed={};local spawn=Renderer.spawn;local attempts=0
+Renderer.spawn=function(...)
+ attempts=attempts+1;if attempts==1 then error('fixture: component not ready')end;return spawn(...)
+end
+Renderer.counter=0;Renderer.tick();assert(attempts==1 and not Renderer.active.Local)
+Renderer.counter=0;Renderer.tick();assert(attempts==1,'Transient failure must have a cooldown')
+now=now+6;Renderer.counter=0;Renderer.tick();assert(Renderer.active.Local and attempts==2,'Transient failure must retry after cooldown')
+os.time=real_time
+print('Renderer transient attachment retry checks passed.')
+Renderer.spawn=spawn;Renderer.active={};Renderer.failed={}
+controller.GetDefaultPlayerCharacter=function()return local_pawn end
+controller.GetPropertyValue=function(_,key)if key=='Pawn'then return object('Mount')end end
+Renderer.counter=0;Renderer.tick();assert(Renderer.active.Local,'Mount possession must retain the real local player character')
+print('Mounted controller local-player discovery passed.')
